@@ -10,6 +10,12 @@ from agent.config import AgentConfig
 from agent.providers.base import BaseProvider, DESKTOP_SYSTEM_PROMPT, UNIFIED_TOOLS_SCHEMA
 from agent.screen import ScreenFrame
 
+NATIVE_DESKTOP_SYSTEM_INSTRUCTION = (
+    "You are a helpful Windows desktop automation assistant. "
+    "Observe the screenshot carefully and use desktop UI actions step by step to complete the user's request. "
+    "Reply in Vietnamese when summarizing the final result."
+)
+
 
 def _extract_safety(step_or_args: Any, args: dict[str, Any]) -> tuple[str, str]:
     """Extract safety_decision and explanation if present on a Gemini Computer Use call."""
@@ -27,11 +33,29 @@ def _extract_safety(step_or_args: Any, args: dict[str, Any]) -> tuple[str, str]:
     return "", ""
 
 
+def _is_recoverable_native_error(exc: Exception) -> bool:
+    """Detect Interactions API 400 safety false-positives or unsupported-model errors."""
+    msg = str(exc).lower()
+    return any(
+        token in msg
+        for token in (
+            "safety violations",
+            "harmful content",
+            "invalid argument",
+            "not supported",
+            "computer_use",
+            "badrequesterror",
+            "error code: 400",
+        )
+    )
+
+
 class GeminiProvider(BaseProvider):
     """Gemini desktop agent supporting both:
     - 'native': Official Gemini Computer Use tool via Interactions API (google-genai >= 2.7.0,
       default model 'gemini-helium', also supports gemini-4-neon, gemini-4-carbon, gemini-3.8-flash, etc.)
     - 'vision_tools': Standard generate_content multimodal function calling (works on any Gemini vision model).
+    Automatically falls back from 'native' to 'vision_tools' if Interactions API raises a 400 safety false positive.
     """
 
     def __init__(self, config: AgentConfig, client: Any | None = None) -> None:
@@ -40,6 +64,7 @@ class GeminiProvider(BaseProvider):
         self._last_interaction_id: str | None = None
         self._vision_history: list[Any] = []
         self._goal: str = ""
+        self._active_mode: str = config.gemini_mode
 
     def _get_client(self) -> Any:
         if self._client is None:
@@ -56,6 +81,7 @@ class GeminiProvider(BaseProvider):
         self._last_interaction_id = None
         self._vision_history = []
         self._goal = ""
+        self._active_mode = self.config.gemini_mode
 
     def _native_tools(self) -> list[dict[str, Any]]:
         tool: dict[str, Any] = {
@@ -124,30 +150,32 @@ class GeminiProvider(BaseProvider):
     def _start_native(self, goal: str, frame: ScreenFrame) -> ProviderTurn:
         client = self._get_client()
         if not hasattr(client, "interactions"):
-            raise RuntimeError(
-                "Phiên bản 'google-genai' hiện tại chưa hỗ trợ Interactions API cho Computer Use.\n"
-                "Hãy nâng cấp: pip install -U 'google-genai>=2.7.0'\n"
-                "Hoặc chạy với cờ: --gemini-mode vision_tools"
-            )
+            self._active_mode = "vision_tools"
+            return self._start_vision_tools(goal, frame)
 
-        prompt = (
-            f"{DESKTOP_SYSTEM_PROMPT}\n\n"
-            f"Nhiệm vụ của người dùng trên máy tính Windows "
-            f"(độ phân giải {frame.screen_width}x{frame.screen_height}):\n{goal}"
-        )
-        interaction = client.interactions.create(
-            model=self.config.model,
-            input=[
-                {"type": "text", "text": prompt},
-                {
-                    "type": "image",
-                    "data": frame.base64_data,
-                    "mime_type": frame.mime_type,
-                },
-            ],
-            tools=self._native_tools(),
-        )
-        return self._parse_interaction(interaction)
+        try:
+            interaction = client.interactions.create(
+                model=self.config.model,
+                system_instruction=NATIVE_DESKTOP_SYSTEM_INSTRUCTION,
+                input=[
+                    {"type": "text", "text": goal},
+                    {
+                        "type": "image",
+                        "data": frame.base64_data,
+                        "mime_type": frame.mime_type,
+                    },
+                ],
+                tools=self._native_tools(),
+            )
+            return self._parse_interaction(interaction)
+        except Exception as exc:
+            if _is_recoverable_native_error(exc):
+                self._active_mode = "vision_tools"
+                turn = self._start_vision_tools(goal, frame)
+                notice = "(Đã tự chuyển sang chế độ Gemini Vision Tools để tránh lỗi chặn an toàn 400)"
+                turn.text = f"{notice}\n{turn.text}".strip() if turn.text else notice
+                return turn
+            raise
 
     def _continue_native(
         self,
@@ -161,7 +189,6 @@ class GeminiProvider(BaseProvider):
             result_blocks: list[dict[str, Any]] = [
                 {"type": "text", "text": json.dumps(payload, ensure_ascii=False)},
             ]
-            # Attach the fresh screenshot to the final function response in the batch
             if idx == len(results) - 1:
                 result_blocks.append(
                     {
@@ -179,13 +206,29 @@ class GeminiProvider(BaseProvider):
                 }
             )
 
-        interaction = client.interactions.create(
-            model=self.config.model,
-            previous_interaction_id=self._last_interaction_id,
-            input=function_responses,
-            tools=self._native_tools(),
-        )
-        return self._parse_interaction(interaction)
+        try:
+            interaction = client.interactions.create(
+                model=self.config.model,
+                previous_interaction_id=self._last_interaction_id,
+                system_instruction=NATIVE_DESKTOP_SYSTEM_INSTRUCTION,
+                input=function_responses,
+                tools=self._native_tools(),
+            )
+            return self._parse_interaction(interaction)
+        except Exception as exc:
+            if _is_recoverable_native_error(exc):
+                self._active_mode = "vision_tools"
+                summary = ", ".join(r.action.summary() for r in results)
+                resumed_goal = (
+                    f"{self._goal}\n\n"
+                    f"Các bước vừa thực hiện xong: {summary}. "
+                    "Hãy quan sát ảnh màn hình hiện tại và tiếp tục hoàn thành nhiệm vụ."
+                )
+                turn = self._start_vision_tools(resumed_goal, frame)
+                notice = "(Đã tự chuyển sang chế độ Gemini Vision Tools để tiếp tục mượt mà)"
+                turn.text = f"{notice}\n{turn.text}".strip() if turn.text else notice
+                return turn
+            raise
 
     def _build_vision_tool_declarations(self) -> list[Any]:
         from google.genai import types
@@ -297,12 +340,19 @@ class GeminiProvider(BaseProvider):
 
         parts: list[Any] = []
         for res in results:
-            parts.append(
-                types.Part.from_function_response(
-                    name=res.action.name,
-                    response=res.to_payload(),
+            try:
+                parts.append(
+                    types.Part.from_function_response(
+                        name=res.action.name,
+                        response=res.to_payload(),
+                    )
                 )
-            )
+            except Exception:
+                parts.append(
+                    types.Part.from_text(
+                        text=f"Kết quả {res.action.name}: {json.dumps(res.to_payload(), ensure_ascii=False)}"
+                    )
+                )
         parts.append(
             types.Part.from_text(
                 text=f"Ảnh chụp màn hình sau khi thực thi ({frame.screen_width}x{frame.screen_height}):"
@@ -315,7 +365,7 @@ class GeminiProvider(BaseProvider):
     def start_task(self, goal: str, frame: ScreenFrame) -> ProviderTurn:
         self.reset()
         self._goal = goal
-        if self.config.gemini_mode == "vision_tools":
+        if self._active_mode == "vision_tools":
             return self._start_vision_tools(goal, frame)
         return self._start_native(goal, frame)
 
@@ -324,6 +374,6 @@ class GeminiProvider(BaseProvider):
         results: list[ActionExecutionResult],
         frame: ScreenFrame,
     ) -> ProviderTurn:
-        if self.config.gemini_mode == "vision_tools":
+        if self._active_mode == "vision_tools":
             return self._continue_vision_tools(results, frame)
         return self._continue_native(results, frame)

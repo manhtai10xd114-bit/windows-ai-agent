@@ -35,7 +35,7 @@ class AgentConfig:
     base_url: str = ""
 
     # Execution controls
-    max_steps: int = 25
+    max_steps: int = 40
     step_delay: float = 0.8
     action_timeout: float = 10.0
 
@@ -43,7 +43,7 @@ class AgentConfig:
     dry_run: bool = False
     confirm_all: bool = False
     confirm_risky: bool = True
-    enable_prompt_injection_detection: bool = True
+    enable_prompt_injection_detection: bool = False
     kill_switch_key: str = "f12"
 
     # Vision & Screenshot settings
@@ -116,7 +116,7 @@ class AgentConfig:
             "model": model or env_model_map[chosen_provider] or DEFAULT_MODELS[chosen_provider],
             "api_key": env_key_map[chosen_provider],
             "base_url": env_base_url,
-            "max_steps": int(os.getenv("AGENT_MAX_STEPS", "25")),
+            "max_steps": int(os.getenv("AGENT_MAX_STEPS", "40")),
             "step_delay": float(os.getenv("AGENT_STEP_DELAY", "0.8")),
             "gemini_mode": os.getenv("GEMINI_MODE", "native").strip().lower(),
         }

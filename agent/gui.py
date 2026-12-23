@@ -125,9 +125,27 @@ class AgentControlApp:
 
         top_frame.columnconfigure(3, weight=1)
 
-        # Options row
+        # Options row 1: Gemini mode & Max steps
+        mode_frame = ttk.Frame(top_frame)
+        mode_frame.grid(row=3, column=0, columnspan=4, sticky="we", padx=4, pady=2)
+
+        ttk.Label(mode_frame, text="Chế độ Gemini:").pack(side="left", padx=(4, 4))
+        self.gemini_mode_var = tk.StringVar(value=self.config.gemini_mode)
+        ttk.Combobox(
+            mode_frame,
+            textvariable=self.gemini_mode_var,
+            values=["native", "vision_tools"],
+            state="readonly",
+            width=12,
+        ).pack(side="left", padx=(0, 14))
+
+        ttk.Label(mode_frame, text="Số bước tối đa:").pack(side="left", padx=(0, 4))
+        self.max_steps_var = tk.IntVar(value=self.config.max_steps)
+        ttk.Spinbox(mode_frame, from_=5, to=100, textvariable=self.max_steps_var, width=6).pack(side="left")
+
+        # Options row 2: Checkboxes
         opt_frame = ttk.Frame(top_frame)
-        opt_frame.grid(row=3, column=0, columnspan=4, sticky="we", padx=4, pady=2)
+        opt_frame.grid(row=4, column=0, columnspan=4, sticky="we", padx=4, pady=2)
 
         self.dry_run_var = tk.BooleanVar(value=self.config.dry_run)
         ttk.Checkbutton(opt_frame, text="Dry-run (chỉ mô phỏng)", variable=self.dry_run_var).pack(side="left", padx=6)
@@ -257,6 +275,11 @@ class AgentControlApp:
         api_key = self.api_key_var.get().strip()
         base_url = self.base_url_var.get().strip() if provider == "local" else ""
 
+        try:
+            max_steps = max(1, int(self.max_steps_var.get()))
+        except Exception:
+            max_steps = 40
+
         cfg = AgentConfig.from_env(
             provider=provider,
             model=self.model_var.get().strip() or DEFAULT_MODELS[provider],
@@ -265,9 +288,9 @@ class AgentControlApp:
             dry_run=self.dry_run_var.get(),
             confirm_all=self.confirm_all_var.get(),
             draw_grid=self.grid_var.get(),
-            max_steps=self.config.max_steps,
+            max_steps=max_steps,
             step_delay=self.config.step_delay,
-            gemini_mode=self.config.gemini_mode,
+            gemini_mode=self.gemini_mode_var.get() or "native",
             runs_dir=_app_base_dir() / "runs",
         )
         try:

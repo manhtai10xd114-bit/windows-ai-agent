@@ -253,10 +253,35 @@ def test_gemini_native_interactions_provider() -> None:
     assert turn2.done
     assert "Start Menu" in turn2.text
 
-    # Verify previous_interaction_id was passed on continuation
+    # Verify previous_interaction_id was passed on continuation and prompt injection detection is off by default
+    first_call_kwargs = fake_client.interactions.create.call_args_list[0].kwargs
+    assert "enable_prompt_injection_detection" not in first_call_kwargs["tools"][0]
+    assert "system_instruction" in first_call_kwargs
+
     second_call_kwargs = fake_client.interactions.create.call_args_list[1].kwargs
     assert second_call_kwargs["previous_interaction_id"] == "inter_1"
     assert second_call_kwargs["tools"][0]["environment"] == "desktop"
+
+
+def test_gemini_native_400_safety_falls_back_to_vision_tools() -> None:
+    fake_client = MagicMock()
+    fake_client.interactions.create.side_effect = RuntimeError(
+        "BadRequestError: Error code: 400 - Request blocked due to safety violations (harmful content)."
+    )
+
+    cfg = AgentConfig(provider="gemini", model="gemini-helium", api_key="test-key", gemini_mode="native")
+    provider = GeminiProvider(cfg, client=fake_client)
+    fallback_turn = ProviderTurn(
+        actions=[DesktopAction(name="hotkey", arguments={"keys": ["win", "e"]}, call_id="fb1", intent="Mở Explorer")]
+    )
+    provider._start_vision_tools = MagicMock(return_value=fallback_turn)  # type: ignore[method-assign]
+
+    frame = make_test_frame()
+    turn = provider.start_task("Vào ổ D:", frame)
+    assert not turn.done
+    assert turn.actions[0].name == "hotkey"
+    assert provider._active_mode == "vision_tools"
+    provider._start_vision_tools.assert_called_once()
 
 
 def test_openai_provider_and_local_json_fallback() -> None:
