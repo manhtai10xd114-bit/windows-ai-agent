@@ -1,0 +1,64 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies & PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller pytest
+
+      - name: Run unit tests
+        run: pytest -v tests/test_agent.py
+
+      - name: Build single-file WindowsAIAgent.exe
+        run: |
+          pyinstaller --noconfirm --onefile --windowed ^
+            --name WindowsAIAgent ^
+            --collect-submodules agent ^
+            --collect-all google.genai ^
+            --collect-all anthropic ^
+            --collect-all openai ^
+            --hidden-import mss.windows ^
+            --hidden-import pynput.keyboard._win32 ^
+            --hidden-import pynput.mouse._win32 ^
+            main.py
+        shell: cmd
+
+      - name: Verify EXE exists
+        run: dir dist\WindowsAIAgent.exe
+        shell: cmd
+
+      - name: Upload WindowsAIAgent.exe Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WindowsAIAgent-exe
+          path: dist/WindowsAIAgent.exe
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Windows AI Agent v1.0.${{ github.run_number }}
+          body: |
+            Tải file `WindowsAIAgent.exe` bên dưới và **kích đúp để chạy ngay** trên Windows (không cần cài Python hay gõ lệnh).
+            - Hỗ trợ **Gemini (Computer Use)**, **OpenAI**, **Claude** và **Local LLM (Ollama / LM Studio)**.
+            - Dán API Key trực tiếp ngay trên giao diện và nhấn **F12** (hoặc đưa chuột lên góc trên cùng bên trái màn hình) để dừng khẩn cấp bất kỳ lúc nào.
+          files: dist/WindowsAIAgent.exe
